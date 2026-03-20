@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm create:*)",
+      "Bash(create-vite . --template react-ts)",
+      "Bash(npm init:*)",
+      "Bash(npm --version)",
+      "Bash(npx --yes create-vite@latest . --template react-ts --force)",
+      "Bash(npm install:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npm run:*)",
+      "Bash(node:*)",
+      "Bash(npx playwright:*)",
+      "Bash(lsof -ti:5173)",
+      "Bash(xargs kill:*)",
+      "WebFetch(domain:www.reddit.com)",
+      "WebSearch",
+      "WebFetch(domain:old.reddit.com)"
+    ]
+  }
+}
