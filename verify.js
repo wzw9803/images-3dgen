@@ -1,39 +1,25 @@
 #!/usr/bin/env node
 /**
- * verify.js — Console-log capture smoke-test for the SDF Raymarching app.
- *
- * Strategy: launch a real (non-headless) Chromium window so WebGL2 works,
- * but keep it offscreen / minimised via --window-position=-2000,-2000.
- * No human interaction needed.
- *
- * Usage:
- *   node verify.js
- *   npm run verify
+ * verify.js — Brush interaction smoke-test for the SDF Raymarching app.
  */
 
 import { chromium } from "playwright";
 import { spawn }    from "child_process";
 
-const PORT       = 5179;
-const URL        = `http://localhost:${PORT}`;
-const CAPTURE_MS = 10000;   // wait after page load
-const SRV_TIMEOUT = 30000;  // dev server start timeout
+const PORT        = 5179;
+const URL         = `http://localhost:${PORT}`;
+const SRV_TIMEOUT = 30000;
 
-// ─── 1. Start Vite ───────────────────────────────────────────────────────────
 console.log("▶  Starting Vite dev server…");
-
 const vite = spawn("npx", ["vite", "--port", String(PORT), "--strictPort"], {
-  stdio: ["ignore", "pipe", "pipe"],
-  shell: false,
+  stdio: ["ignore", "pipe", "pipe"], shell: false,
 });
 
 let resolve, reject;
 const ready = new Promise((res, rej) => {
-  resolve = res;
-  reject  = rej;
+  resolve = res; reject = rej;
   setTimeout(() => rej(new Error("Vite did not start in time")), SRV_TIMEOUT);
 });
-
 vite.stdout.on("data", chunk => {
   const s = chunk.toString();
   process.stdout.write("  [vite] " + s);
@@ -42,78 +28,98 @@ vite.stdout.on("data", chunk => {
 vite.stderr.on("data", chunk => process.stderr.write("  [vite:err] " + chunk));
 vite.on("exit", code => { if (code) reject(new Error(`Vite exited ${code}`)); });
 
-// ─── 2. Headful Chromium (WebGL2 works) positioned off-screen ────────────────
 async function run() {
-  try {
-    await ready;
-    await new Promise(r => setTimeout(r, 800));  // let vite finish writing
-    console.log("✔  Vite ready. Launching Chromium (headful, off-screen)…");
-  } catch (e) {
-    console.error("✖ ", e.message);
-    vite.kill(); process.exit(1);
-  }
+  try { await ready; await new Promise(r => setTimeout(r, 800)); }
+  catch (e) { console.error("✖ ", e.message); vite.kill(); process.exit(1); }
+  console.log("✔  Vite ready. Launching Chromium…");
 
   const browser = await chromium.launch({
     headless: false,
-    args: [
-      `--window-position=-3000,-3000`,  // push window far off-screen
-      "--window-size=1280,720",
-      "--no-sandbox",
-      "--disable-setuid-sandbox",
-    ],
+    args: ["--window-position=-3000,-3000", "--window-size=1280,720",
+           "--no-sandbox", "--enable-unsafe-webgpu", "--enable-features=Vulkan"],
   });
-
   const ctx  = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await ctx.newPage();
 
   const msgs = [];
-  page.on("console",      m  => msgs.push({ type: m.type(),                text: m.text()   }));
-  page.on("pageerror",    e  => msgs.push({ type: "pageerror",             text: e.message  }));
-  page.on("requestfailed",r  => msgs.push({ type: "requestfailed",
-                                             text: `${r.failure()?.errorText} — ${r.url()}` }));
+  page.on("console",   m => { msgs.push({ type: m.type(), text: m.text() }); console.log(`  [${m.type()}] ${m.text()}`); });
+  page.on("pageerror", e => { msgs.push({ type: "pageerror", text: e.message }); console.error(`  [pageerror] ${e.message}`); });
 
-  console.log(`▶  Opening ${URL}…`);
+  await page.goto(URL, { waitUntil: "domcontentloaded", timeout: 15000 });
+  console.log("⏳  Waiting for pipeline…");
+  await page.waitForTimeout(3000);
+
+  // ── Read canvas bounding rect before any interaction ───────────────────────
+  const canvasRect = await page.evaluate(() => {
+    const canvas = document.querySelector("canvas");
+    if (!canvas) return null;
+    const r = canvas.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  });
+  console.log("  Canvas rect:", canvasRect);
+
+  // ── Enable sculpt mode ─────────────────────────────────────────────────────
+  console.log("▶  Enabling sculpt mode…");
   try {
-    await page.goto(URL, { waitUntil: "domcontentloaded", timeout: 15000 });
-  } catch (e) {
-    console.error("✖  Page load failed:", e.message);
-    await browser.close(); vite.kill(); process.exit(1);
+    await page.getByText("雕刻").first().click();
+    await page.waitForTimeout(300);
+    await page.getByText("已关闭").first().click();
+    await page.waitForTimeout(300);
+    console.log("✔  Sculpt mode enabled");
+  } catch (e) { console.error("✖  Sculpt mode:", e.message); }
+
+  // ── Read initial node radius ───────────────────────────────────────────────
+  const getRadius = async () => {
+    const s = await page.evaluate(() => localStorage.getItem("sdf-store-v4"));
+    if (!s) return null;
+    return JSON.parse(s)?.state?.nodes?.[0]?.params?.radius ?? null;
+  };
+  const r0 = await getRadius();
+  console.log(`  Initial radius: ${r0}`);
+
+  // ── Simulate brush stroke at CANVAS center ─────────────────────────────────
+  if (canvasRect) {
+    const cx = canvasRect.left + canvasRect.width  * 0.5;
+    const cy = canvasRect.top  + canvasRect.height * 0.5;
+    console.log(`▶  Brushing at canvas center (${cx.toFixed(0)}, ${cy.toFixed(0)})…`);
+
+    await page.mouse.move(cx, cy);
+    await page.waitForTimeout(200);
+    await page.mouse.down();
+    for (let i = 0; i < 15; i++) {
+      await page.mouse.move(cx + i * 3, cy, { steps: 1 });
+      await page.waitForTimeout(60);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(1000);
   }
 
-  console.log(`⏳  Capturing for ${CAPTURE_MS / 1000}s…`);
-  await page.waitForTimeout(CAPTURE_MS);
+  const r1 = await getRadius();
+  console.log(`  Radius after brush: ${r1}`);
 
   await browser.close();
   vite.kill();
 
-  // ─── 3. Report ─────────────────────────────────────────────────────────────
-  console.log("\n══════════════════ Browser Console ══════════════════");
-
-  const GL_RE    = /\[RaymarchCanvas\]|WebGL|webgl|GLSL|shader|Shader|WebGPU|compile|link error|uniform|program/i;
-  const diag     = msgs.filter(m => GL_RE.test(m.text));
+  // ── Summary ────────────────────────────────────────────────────────────────
+  console.log("\n══════════════════ Summary ══════════════════");
   const errors   = msgs.filter(m => m.type === "error" || m.type === "pageerror");
-  const warnings = msgs.filter(m => m.type === "warning");
-  const failed   = msgs.filter(m => m.type === "requestfailed");
+  const noHit    = msgs.filter(m => m.text.includes("No hit"));
+  const pipeline = msgs.filter(m => m.text.includes("Pipeline compiled"));
+  const brushLog = msgs.filter(m => m.text.includes("[Brush]"));
 
-  const print = (label, list, icon) => {
-    if (!list.length) return;
-    console.log(`\n── ${label} ──`);
-    list.forEach(m => console.log(`  ${icon}  [${m.type}] ${m.text}`));
-  };
+  console.log(`  Canvas rect:       ${JSON.stringify(canvasRect)}`);
+  console.log(`  Radius change:     ${r0} → ${r1}  (delta=${r1 != null && r0 != null ? (r1-r0).toFixed(4) : "?"})`);
+  console.log(`  Pipeline compiles: ${pipeline.length}`);
+  console.log(`  No-hit logs:       ${noHit.length}`);
+  console.log(`  Brush logs:        ${brushLog.length}`);
+  console.log(`  Errors:            ${errors.length}`);
+  if (errors.length) errors.forEach(m => console.log(`  ✖  ${m.text}`));
+  if (brushLog.length) brushLog.forEach(m => console.log(`  ℹ  ${m.text}`));
 
-  print("Renderer diagnostics", diag,     "ℹ");
-  print("Errors",               errors,   "✖");
-  print("Warnings",             warnings, "⚠");
-  print("Failed requests",      failed,   "✖");
-
-  if (!diag.length && !errors.length && !warnings.length && !failed.length)
-    console.log("  (no relevant messages)");
-
-  console.log("═════════════════════════════════════════════════════\n");
-
-  const bad = errors.length > 0 || failed.length > 0;
-  console.log(bad ? "✖  FAILED" : "✔  PASSED");
-  process.exit(bad ? 1 : 0);
+  const radiusGrew = r1 != null && r0 != null && r1 > r0;
+  console.log(radiusGrew ? "\n✔  PASSED — brush modified the sphere" : "\n✖  FAILED — radius unchanged");
+  console.log("═══════════════════════════════════════════\n");
+  process.exit(radiusGrew ? 0 : 1);
 }
 
 run().catch(e => { console.error("Fatal:", e); vite.kill(); process.exit(1); });

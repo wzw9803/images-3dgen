@@ -15,7 +15,15 @@
       "Bash(xargs kill:*)",
       "WebFetch(domain:www.reddit.com)",
       "WebSearch",
-      "WebFetch(domain:old.reddit.com)"
+      "WebFetch(domain:old.reddit.com)",
+      "Skill(update-config)",
+      "Bash(npx vite:*)",
+      "WebFetch(domain:dsonline.free.nf)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "WebFetch(domain:api.github.com)",
+      "Bash(gh api:*)",
+      "mcp__ide__getDiagnostics"
     ]
   }
 }
